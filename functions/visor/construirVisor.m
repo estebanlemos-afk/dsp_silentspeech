@@ -24,7 +24,8 @@ function visor = construirVisor(gl, sen)
         ax.GridColor = [1 1 1];  ax.GridAlpha = 0.15;
         ax.FontSize = 10;  ax.Box = 'on';
         grid(ax, 'on');
-        title(ax, sprintf('%s  |  Fs = %g Hz', s.nombre, s.fs), ...
+        tit = regexprep(s.nombre, '\s*\(\d{6}\)\s*$', '');   % sin la hora de grabación
+        title(ax, tit, ...
             'FontSize', 10, 'Interpreter', 'none', 'Color', [0.9 0.9 0.9]);
         if k == n, xlabel(ax, 'Tiempo [s]', 'Color', gris); end
 

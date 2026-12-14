@@ -18,5 +18,5 @@ function [limpia, cruda, fs] = procesarSenalImportada(X, fs, fsDestino, remuestr
     end
 
     cruda  = X;
-    limpia = filtroEMGEnLinea(X - mean(X, 1), [], fs);   % mismo filtro que la grabación en vivo
+    limpia = filtroEMGFase0(X, fs);   % pasa-banda + notch de fase cero (sin offset ni desfase)
 end

@@ -17,7 +17,7 @@ function generarDatasetCaracteristicas(raiz, nPrueba, reutilizarEtiquetas)
 %              <raiz>/datasets/procesados/Ventanas_Etiquetadas_EMG.csv
 %
 %   Pipeline (igual al de la app): ventanas de 400 muestras (200 ms) con salto de 200 (50 %),
-%   sobre la senal limpia "x"; 8 caracteristicas = [RMS MAV WL ZC] canal A + [RMS MAV WL ZC] canal B
+%   sobre la senal limpia "x"; 16 caracteristicas = [RMS MAV WL ZC MNF MDF PF BPR] canal A + lo mismo del canal B
 %   (EMGClasif.extraerLote). Las ventanas "Transicion" no entran al dataset.
 
     if nargin < 1 || isempty(raiz), raiz = buscarRaiz(fileparts(mfilename('fullpath'))); end
@@ -49,7 +49,7 @@ function generarDatasetCaracteristicas(raiz, nPrueba, reutilizarEtiquetas)
     end
 
     rng(1);                                                 % particion reproducible
-    X = zeros(0, 8);  Y = strings(0, 1);  sujeto = strings(0, 1);
+    X = zeros(0, EMGClasif.nCaracteristicas());  Y = strings(0, 1);  sujeto = strings(0, 1);
     archivo = strings(0, 1);  esPrueba = false(0, 1);
     T = table();  nCSV = 0;  nDet = 0;
 
@@ -66,14 +66,19 @@ function generarDatasetCaracteristicas(raiz, nPrueba, reutilizarEtiquetas)
             if abs(a.fs - K.fs) > 0.5 || numel(a.x) ~= numel(b.x)
                 error('%s, pareja %d: Fs o longitud distintas.', archivos(f), p);
             end
-            F  = EMGClasif.extraerLote(a.x, b.x, L, H);     % nv x 8
+            xa = a.x;  xb = b.x;
+            if isfield(a, 'cruda') && isfield(b, 'cruda') && ~isempty(a.cruda) && ~isempty(b.cruda)
+                xa = filtroEMGFase0(a.cruda, K.fs);          % limpia de fase cero desde la cruda
+                xb = filtroEMGFase0(b.cruda, K.fs);
+            end
+            F  = EMGClasif.extraerLote(xa, xb, L, H);       % nv x 16
             nv = size(F, 1);
             clave = sprintf('%s_P%02d', archivos(f), p);
 
             if isKey(previa, clave) && numel(previa(clave)) == nv
                 frac = previa(clave);  nCSV = nCSV + 1;
             else
-                frac = fraccionActiva(a.x, b.x, K.fs, nv, L, H);  nDet = nDet + 1;
+                frac = fraccionActiva(xa, xb, K.fs, nv, L, H);  nDet = nDet + 1;
             end
             frac = round(frac(:), 1);
 
@@ -99,7 +104,8 @@ function generarDatasetCaracteristicas(raiz, nPrueba, reutilizarEtiquetas)
     Dataset_Caracteristicas_EMG = struct( ...
         'X', X, 'Y', Y, 'sujeto', sujeto, 'archivo', archivo, ...
         'esTrain', ~esPrueba, 'esPrueba', esPrueba, ...
-        'featureNames', ["RMS_A","MAV_A","WL_A","ZC_A","RMS_B","MAV_B","WL_B","ZC_B"]);
+        'featureNames', ["RMS_A","MAV_A","WL_A","ZC_A","MNF_A","MDF_A","PF_A","BPR_A", ...
+        "RMS_B","MAV_B","WL_B","ZC_B","MNF_B","MDF_B","PF_B","BPR_B"]);
 
     % Copia de seguridad de lo anterior antes de sobrescribir
     sello = char(datetime('now', 'Format', 'yyyyMMdd_HHmmss'));

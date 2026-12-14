@@ -1,5 +1,5 @@
 function c = caracteristicasSenal(x, fs)
-% CARACTERISTICASSENAL  Características típicas de sEMG (dominio tiempo y frecuencia).
+% CARACTERISTICASSENAL  Características típicas de sEMG (dominio tiempo y frecuencia) de TODA la señal.
     x = x(:);
     N = numel(x);
     c.N        = N;
@@ -20,7 +20,16 @@ function c = caracteristicasSenal(x, fs)
         c.mnf = sum(f .* P) / sum(P);               % frecuencia media
         cp    = cumsum(P);
         c.mdf = f(find(cp >= cp(end)/2, 1));        % frecuencia mediana
+        [~, ip] = max(P);
+        c.pf  = f(ip);                              % frecuencia pico
+        bl = f >= 20  & f < 120;                    % banda baja
+        bh = f >= 120 & f <= 450;                   % banda alta
+        if any(bl) && any(bh)
+            c.bpr = log10((sum(P(bl)) + 1e-30) / (sum(P(bh)) + 1e-30));   % razón de potencia baja/alta
+        else
+            c.bpr = NaN;
+        end
     else
-        c.mnf = NaN;  c.mdf = NaN;
+        c.mnf = NaN;  c.mdf = NaN;  c.pf = NaN;  c.bpr = NaN;
     end
 end

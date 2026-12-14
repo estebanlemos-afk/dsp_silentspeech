@@ -12,20 +12,27 @@ classdef EMGClasif
     methods (Static)
 
         % ------------------------------------------------------------------
+        function n = nCaracteristicas()
+            % 16 = 8 por canal: [RMS MAV WL ZC | MNF MDF PF BPR] canal A + lo mismo del canal B.
+            n = 16;
+        end
+
         function F = extraerLote(A, B, L, H)
-            % RMS, MAV, WL y ZC de TODAS las ventanas a la vez (sin bucle por ventana).
-            %   A,B canales completos (N x 1); L largo de ventana; H salto.  F: nVentanas x 8
+            % Características de TODAS las ventanas a la vez (sin bucle por ventana).
+            %   A,B canales completos (N x 1) a la Fs del sistema (2 kHz); L largo de ventana; H salto.
+            %   Cada ventana se baja a 1 kHz (FIR pasa-bajas + decimación) ANTES de extraer características.
+            %   F: nVentanas x 16  =  [RMS MAV WL ZC MNF MDF PF BPR]_A  [RMS MAV WL ZC MNF MDF PF BPR]_B
             if nargin < 3, L = 400; end
             if nargin < 4, H = 200; end
             A = double(A(:));  B = double(B(:));
             nv = floor((numel(A) - L) / H) + 1;
-            if nv < 1, F = zeros(0, 8); return; end
+            if nv < 1, F = zeros(0, EMGClasif.nCaracteristicas()); return; end
             idx = (0:H:(nv-1)*H)' + (1:L);               % nv x L
             F = [featCanal(reshape(A(idx(:)), nv, L)), featCanal(reshape(B(idx(:)), nv, L))];
         end
 
         function f = caracteristicasVentana(seg)
-            % Una ventana 400 x 2 -> 1 x 8 (tiempo real). Reemplaza a extraerCaracteristicasVentanaEMG.
+            % Una ventana 400 x 2 (a 2 kHz) -> 1 x 16 (tiempo real). Reemplaza a extraerCaracteristicasVentanaEMG.
             seg = double(seg);
             if size(seg,2) ~= 2,   error('La ventana debe contener exactamente dos canales.'); end
             if size(seg,1) ~= 400, error('La ventana debe contener 400 muestras (200 ms a 2000 Hz).'); end
@@ -55,7 +62,7 @@ classdef EMGClasif
 
         % ------------------------------------------------------------------
         function [idx, puntaje] = predecir(modelo, F, cfg)
-            % Clasifica N ventanas de una vez. F: N x 8 características crudas.
+            % Clasifica N ventanas de una vez. F: N x 16 características crudas.
             %   idx: N x 1 (posición en modelo.clases)   puntaje: N x K (menor = mejor)
             if nargin < 3 || isempty(cfg), cfg = struct(); end
             Z = (F - modelo.mu) ./ modelo.sigma;
@@ -92,7 +99,9 @@ classdef EMGClasif
             M.tipo = char(lower(string(M.tipo)));
 
             chk(all(isfield(M, {'mu', 'sigma', 'clases'})), 'El modelo tiene campos incompletos.');
-            chk(numel(M.mu) == 8 && numel(M.sigma) == 8, 'El modelo debe contener ocho características.');
+            nF = EMGClasif.nCaracteristicas();
+            chk(numel(M.mu) == nF && numel(M.sigma) == nF, ...
+                sprintf('El modelo debe tener %d características (reentrena con el dataset nuevo).', nF));
             chk(all(isfinite(M.mu(:))) && all(isfinite(M.sigma(:))) && all(M.sigma(:) > 0), ...
                 'El modelo contiene parámetros inválidos.');
             M.mu = M.mu(:)';  M.sigma = M.sigma(:)';
@@ -101,13 +110,13 @@ classdef EMGClasif
 
             switch M.tipo
                 case 'mindist'
-                    chk(isfield(M, 'centroides') && isequal(size(M.centroides), [K 8]) ...
+                    chk(isfield(M, 'centroides') && isequal(size(M.centroides), [K nF]) ...
                         && all(isfinite(M.centroides(:))), 'Los centroides no coinciden con las clases.');
                 case 'bayes'
                     chk(all(isfield(M, {'medias', 'R', 'logdet', 'logPrior'})) ...
-                        && isequal(size(M.medias), [K 8]), 'Modelo Bayes incompleto.');
+                        && isequal(size(M.medias), [K nF]), 'Modelo Bayes incompleto.');
                 case 'knn'
-                    chk(all(isfield(M, {'Zent', 'yent'})) && size(M.Zent, 2) == 8 ...
+                    chk(all(isfield(M, {'Zent', 'yent'})) && size(M.Zent, 2) == nF ...
                         && numel(M.yent) == size(M.Zent, 1), 'Modelo kNN incompleto.');
                 otherwise
                     error('Tipo de modelo "%s" no soportado.', M.tipo);
@@ -132,20 +141,24 @@ classdef EMGClasif
             Z  = (X(tr,:) - mu) ./ sg;
             yt = yi(tr);
             K  = numel(clases);
+            nF = EMGClasif.nCaracteristicas();
+            if size(X, 2) ~= nF
+                error('El dataset tiene %d características y el sistema usa %d. Regenéralo con generarDatasetCaracteristicas.', size(X, 2), nF);
+            end
 
             M = struct('tipo', tipo, 'mu', mu, 'sigma', sg, 'clases', clases, ...
-                'Fs', 2000, 'nCaracteristicas', 8, 'ventanaMuestras', 400, 'saltoMuestras', 200, ...
+                'Fs', 2000, 'FsCaracteristicas', 1000, 'nCaracteristicas', nF, 'ventanaMuestras', 400, 'saltoMuestras', 200, ...
                 'fechaEntrenamiento', char(datetime('now')));
             try M.participantesPrueba = unique(string(D.sujeto(logical(D.esPrueba(:))))); catch, end
 
             switch tipo
                 case 'bayes'
-                    M.medias = zeros(K, 8);  M.R = zeros(8, 8, K);
+                    M.medias = zeros(K, nF);  M.R = zeros(nF, nF, K);
                     M.logdet = zeros(K, 1);  M.logPrior = zeros(K, 1);
                     for c = 1:K
                         Zc = Z(yt == c, :);
                         M.medias(c,:)  = mean(Zc, 1);
-                        Sc = cov(Zc) + 1e-3 * eye(8);   % regularización
+                        Sc = cov(Zc) + 1e-3 * eye(nF);   % regularización
                         M.R(:,:,c)     = chol(Sc);
                         M.logdet(c)    = 2 * sum(log(diag(M.R(:,:,c))));
                         M.logPrior(c)  = log(size(Zc, 1) / size(Z, 1));
@@ -153,7 +166,7 @@ classdef EMGClasif
                 case 'knn'
                     M.Zent = Z;  M.yent = yt;           % k y distancia se eligen al clasificar
                 case 'mindist'
-                    M.centroides = zeros(K, 8);         % centroide de cada clase en espacio z-score
+                    M.centroides = zeros(K, nF);         % centroide de cada clase en espacio z-score
                     for c = 1:K
                         M.centroides(c,:) = mean(Z(yt == c, :), 1);
                     end
@@ -409,8 +422,43 @@ end
 
 % ======================= funciones locales (solo visibles aquí) =======================
 function f = featCanal(W)
-f = [sqrt(mean(W.^2, 2)), mean(abs(W), 2), sum(abs(diff(W, 1, 2)), 2), ...
-    sum(W(:, 1:end-1) .* W(:, 2:end) < 0, 2)];
+% W: nv x L (2 kHz) -> nv x 8 = [RMS MAV WL ZC MNF MDF PF BPR] calculadas a 1 kHz.
+Y = bajarA1kHz(W);
+f = [sqrt(mean(Y.^2, 2)), mean(abs(Y), 2), sum(abs(diff(Y, 1, 2)), 2), ...
+    sum(Y(:, 1:end-1) .* Y(:, 2:end) < 0, 2), featFrec(Y)];
+end
+
+function Y = bajarA1kHz(W)
+% FIR pasa-bajas lineal (41 coef., corte 450 Hz) + decimación 2:1, por filas (cada fila = ventana).
+% Se descartan las 40 primeras salidas (transitorio del FIR): 400 muestras -> 180 a 1 kHz.
+% Es la MISMA operación en entrenamiento, informe offline y tiempo real, así que no hay desajuste.
+persistent h
+if isempty(h), h = fir1(40, 0.45); end
+nh = numel(h);
+Y = filter(h, 1, W, [], 2);
+Y = Y(:, nh:2:end);
+end
+
+function f = featFrec(Y)
+% Un solo FFT (256 puntos, Hann) por ventana -> 4 características espectrales baratas:
+%   MNF  frecuencia media [Hz]            MDF  frecuencia mediana [Hz]
+%   PF   frecuencia pico [Hz]             BPR  log10( P(20-120 Hz) / P(120-450 Hz) )
+persistent w fr
+n = size(Y, 2);  nfft = 256;
+if isempty(w) || numel(w) ~= n
+    w  = (0.5 - 0.5 * cos(2 * pi * (0:n-1) / (n-1)));     % 1 x n
+    fr = (0:nfft/2) * 1000 / nfft;                         % 0..500 Hz
+end
+P   = abs(fft(Y .* w, nfft, 2)).^2;
+P   = P(:, 1:nfft/2 + 1);
+tot = sum(P, 2) + 1e-30;
+mnf = (P * fr') ./ tot;
+[~, im] = max(double(cumsum(P, 2) >= tot / 2), [], 2);   mdf = fr(im)';
+[~, ip] = max(P, [], 2);                                 pf  = fr(ip)';
+lo  = sum(P(:, fr >= 20  & fr < 120), 2);
+hi  = sum(P(:, fr >= 120 & fr <= 450), 2);
+bpr = log10((lo + 1e-30) ./ (hi + 1e-30));
+f = [mnf, mdf, pf, bpr];
 end
 
 function D = distancias(Z, C, metrica)

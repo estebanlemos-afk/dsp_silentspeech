@@ -115,13 +115,22 @@ while n < N
 end
 ui.progreso(cfg.duracion, cfg.duracion);
 
-hora = char(datetime('now', 'Format', 'HHmmss'));
-meta = cfg.participante;
-meta.duracion     = cfg.duracion;
-meta.clasificador = cfg.clasificador;
+% Señal final de FASE CERO (filtfilt) desde la cruda: es la que se guarda, se ve y se clasifica offline.
+% (En vivo se usa el filtro causal por bloques, que es lo único posible en tiempo real.)
+limpia = filtroEMGFase0(cruda, fs);
+
+hora   = char(datetime('now', 'Format', 'HHmmss'));   % hora de fin de la grabación (distingue grabaciones repetidas)
+id     = cfg.participante.nombre;                      % 'S01'
+reales = etiquetasReales(1:nSeg);
 nombres = cell(1, nCh);
 for c = 1:nCh
-    nombres{c} = sprintf('EMG %s - %s (%s)', meta.nombre, K.canales(c), hora);
+    nombres{c} = sprintf('%s - %s - %s (%s)', id, K.canales(c), cfg.actividad, hora);
+    m = struct('sujeto', id, 'nombre', id, 'edad', cfg.participante.edad, ...
+        'genero', cfg.participante.genero, 'palabra', cfg.actividad, ...
+        'canal', char(K.canales(c)), 'duracion', cfg.duracion, ...
+        'clasificador', cfg.clasificador, 'etiquetasReales', {reales}, ...
+        'secuencia', K.secuencia);
+    if c == 1, meta = m; else, meta(c) = m; end %#ok<AGROW>
 end
 rec.limpia    = limpia;
 rec.cruda     = cruda;
@@ -129,11 +138,9 @@ rec.fs        = fs;
 rec.nombres   = nombres;
 rec.segmentos = etiquetas(1:nSeg);
 rec.predicciones = predicciones(1:nSeg);
-rec.etiquetasReales = etiquetasReales(1:nSeg);
+rec.etiquetasReales = reales;
 rec.tiemposInicio = tiemposInicio(1:nSeg);
 rec.tiemposFin = tiemposFin(1:nSeg);
-meta.etiquetasReales = rec.etiquetasReales;
-meta.secuencia = K.secuencia;
 rec.meta      = meta;
 end
 

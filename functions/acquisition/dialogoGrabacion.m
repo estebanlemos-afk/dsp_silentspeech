@@ -4,7 +4,8 @@ function cfg = dialogoGrabacion()
 %   Derecha:   clasificador (mínima distancia / Bayes / kNN) con parámetros dinámicos.
 %
 %   cfg = [] si se cancela. Si se acepta:
-%     cfg.participante  struct(nombre, edad, genero)
+%     cfg.participante  struct(nombre ('S01'), edad, genero)
+%     cfg.actividad     actividad a realizar (lista K.palabras)
 %     cfg.duracion      s
 %     cfg.com, cfg.fs   puerto y Fs (2 kHz)
 %     cfg.sp            serialport ya conectado (PING + FS verificados)
@@ -35,8 +36,9 @@ gI = uigridlayout(pIzq, [8 2], 'ColumnWidth', {95, '1x'}, ...
     'RowHeight', {28, 28, 28, 28, 28, 30, 40, '1x'}, 'RowSpacing', 8, ...
     'Padding', [10 10 10 10], 'BackgroundColor', panel);
 
-etiq(gI, 1, 1, 'Nombre');
-efNombre = uieditfield(gI, 'text', 'BackgroundColor', campo, 'FontColor', texto);
+etiq(gI, 1, 1, 'Sujeto (Nº)');
+efNombre = uieditfield(gI, 'numeric', 'Limits', [1 99], 'RoundFractionalValues', 'on', ...
+    'Value', 1, 'ValueDisplayFormat', 'S%02d', 'BackgroundColor', campo, 'FontColor', texto);
 efNombre.Layout.Row = 1;  efNombre.Layout.Column = 2;
 
 etiq(gI, 2, 1, 'Edad [años]');
@@ -49,10 +51,10 @@ ddGenero = uidropdown(gI, 'Items', {'Masculino', 'Femenino'}, ...
     'BackgroundColor', campo, 'FontColor', texto);
 ddGenero.Layout.Row = 3;  ddGenero.Layout.Column = 2;
 
-etiq(gI, 4, 1, 'Duración [s]');
-efDur = uieditfield(gI, 'numeric', 'Limits', [19 19], 'Value', K.duracionSecuencia,'Enable','off', ...
+etiq(gI, 4, 1, 'Actividad');
+ddAct = uidropdown(gI, 'Items', cellstr(K.palabras), ...
     'BackgroundColor', campo, 'FontColor', texto);
-efDur.Layout.Row = 4;  efDur.Layout.Column = 2;
+ddAct.Layout.Row = 4;  ddAct.Layout.Column = 2;
 
 etiq(gI, 5, 1, 'Puerto COM');
 [puertos, hallados] = listarPuertos();
@@ -70,13 +72,7 @@ btnCon = uibutton(gB, 'push', 'Text', 'Conectar', 'BackgroundColor', campo, ...
 
 lblEstado = uilabel(gI, 'Text', '', 'FontColor', [0.95 0.65 0.3], 'WordWrap', 'on');
 
-lbSecuencia = uilabel(gI, ...
-    'Text', sprintf([ ...
-    'Secuencia fija (19 s):\n''0-3 s: Reposo\n''3-6 s: Puno\n' ...
-    '6-8 s: Reposo\n''8-11 s: Flexion\n''11-13 s: Reposo\n''13-16 s: Extension\n''16-19 s: Reposo']),...
-    'FontColor', texto,'FontSize', 10,'WordWrap', 'on','VerticalAlignment', 'top');
 
-lbSecuencia.Layout.Row = 8; lbSecuencia.Layout.Column = [1 2];
 
 lblEstado.Layout.Row = 7;  lblEstado.Layout.Column = [1 2];
 if hallados
@@ -189,11 +185,7 @@ if isvalid(fig), delete(fig); end
     end
 
     function aceptar()
-        nombre = strtrim(efNombre.Value);
-        if isempty(nombre)
-            uialert(fig, 'Ingresa el nombre del participante.', 'Dato requerido');
-            return;
-        end
+        nombre = sprintf('S%02d', efNombre.Value);
         if ~conectado
             uialert(fig, 'Conecta con el Arduino antes de continuar.', 'Sin conexión');
             return;
@@ -207,6 +199,7 @@ if isvalid(fig), delete(fig); end
             'participante', struct('nombre', nombre, 'edad', efEdad.Value, ...
             'genero', ddGenero.Value), ...
             'duracion', K.duracionSecuencia, ...
+            'actividad', ddAct.Value, ...
             'com', char(strtrim(ddCom.Value)), ...
             'fs', K.fs, ...
             'sp', sp, ...
