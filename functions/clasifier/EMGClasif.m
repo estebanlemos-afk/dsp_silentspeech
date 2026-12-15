@@ -80,6 +80,35 @@ classdef EMGClasif
             [~, idx] = min(puntaje, [], 2);
         end
 
+        function tf = usaVad(modelo)
+            % true si el modelo NO tiene clase de reposo/silencio: entonces la actividad la decide el VAD
+            % (vadEMG) y el clasificador solo distingue entre palabras/movimientos activos.
+            tf = ~any(ismember(string(modelo.clases(:)), ["Reposo", "Silence"]));
+        end
+
+        function [mov, st, votos] = pasoEnVivo(modelo, cfg, seg, st, votos)
+            % Un paso de tiempo real para modelos sin clase de silencio.
+            %   seg: 400 x 2 (ventana de 200 ms)   st: estado del VAD   votos: 1 x K conteo de la palabra en curso
+            %   Mientras hay actividad se acumulan votos; el resultado es la clase más votada desde el inicio
+            %   de la palabra y se mantiene al terminar hasta que empiece otra. Costo: 1 predicción por ventana activa.
+            f = EMGClasif.caracteristicasVentana(seg);              % 1 x 16
+            antes = st.activo;
+            [act, st] = vadEMG(f([1 9]), st);
+            if ~st.listo, mov = "Calibrando"; return; end
+            if act
+                if ~antes, votos(:) = 0; end                        % nueva palabra
+                idx = EMGClasif.predecir(modelo, f, cfg);
+                votos(idx) = votos(idx) + 1;
+            end
+            if sum(votos) > 0
+                [~, ib] = max(votos);
+                clases = string(modelo.clases(:));
+                mov = clases(ib);
+            else
+                mov = "Silence";
+            end
+        end
+
         function f = crearPredictor(modelo, cfg)
             % Handle @(seg) 'Movimiento' para la grabación en vivo (cfg = cfg.clasificador).
             nombres = EMGClasif.visible(modelo.clases(:));
@@ -218,7 +247,8 @@ classdef EMGClasif
 
             nP = numel(sen) / 2;
             clases = string(modelo.clases(:));
-            F = cell(nP, 1);  real = cell(nP, 1);
+            F = cell(nP, 1);  real = cell(nP, 1);  actC = cell(nP, 1);
+            usaVad = EMGClasif.usaVad(modelo);
             nombres = strings(nP, 1);  ids = strings(nP, 1);  fuentes = strings(nP, 1);  nv = zeros(nP, 1);
 
             for p = 1:nP                                  % 1) características (vectorizado por participante)
@@ -229,6 +259,12 @@ classdef EMGClasif
                 if numel(a.x) ~= numel(b.x), error('Participante %d: canales de distinta longitud.', p); end
                 F{p}  = EMGClasif.extraerLote(a.x, b.x, L, H);
                 nv(p) = size(F{p}, 1);
+                if usaVad                                 % ventanas con habla (mismo VAD que en vivo)
+                    r2 = F{p}(:, [1 9]);
+                    actC{p} = vadEMG(r2, vadIniciar(r2));
+                else
+                    actC{p} = true(nv(p), 1);
+                end
                 [nombres(p), ids(p), real{p}, fuentes(p)] = etiquetasDelPar(a, p, nv(p), tablaReal);
             end
             Fall = vertcat(F{:});
@@ -244,7 +280,9 @@ classdef EMGClasif
             % 3) Evaluacion de las predicciones
             realV = realV(:);
             pred  = pred(:);
-            ev = ismember(realV, clases);
+            actAll = vertcat(actC{:});  actAll = actAll(:);
+            if usaVad, pred(~actAll) = "Silence"; end   % lo inactivo lo decide el VAD, no el modelo
+            ev = ismember(realV, clases) & actAll;       % solo se evalúan ventanas con actividad
 
             M = metricas(realV(ev), pred(ev), clases);
 
@@ -338,6 +376,7 @@ classdef EMGClasif
             R.nVentanas = nFilas;
             R.nEvaluadas = M.n;
             R.nTransicion = sum(realV == "Transicion");
+            R.usaVad = usaVad;  R.nActivas = nnz(actAll);
             R.nSinEtiqueta = sum(realV == "");
 
             R.exactitudPrueba = accPrueba;
@@ -359,45 +398,47 @@ classdef EMGClasif
                 compose("%s: %.0f%% (%d)", nombres, ac, nEv));
 
 
+            % Una línea por grabación: la actividad más votada IGNORANDO reposo/silencio
+            % (así un archivo con mucho silencio no se reporta como "silencio").
             R.lineasMovimientos = cell(nP, 1);
-
+            inactivas = ["Reposo", "Silence"];
             for p = 1:nP
                 r = ini(p):fin(p);
                 predP = pred(r);
 
-                % Excluir las ventanas clasificadas como reposo
-                activas = predP(predP ~= "Reposo");
+                activas = predP(~ismember(predP, inactivas));
                 if isempty(activas)
-                    R.lineasMovimientos{p} = sprintf('%s: MOV. REPOSO', char(nombres(p)));
+                    inact = predP(ismember(predP, inactivas));
+                    if isempty(inact)
+                        R.lineasMovimientos{p} = 'SIN VENTANAS';
+                    else
+                        [u, ~, gi] = unique(inact);
+                        [~, im] = max(accumarray(gi, 1));
+                        R.lineasMovimientos{p} = char(upper(EMGClasif.visible(u(im))));
+                    end
                     continue;
                 end
 
-                % Contar las predicciones de cada movimiento
                 [movimientos, ~, grupo] = unique(activas);
                 cantidades = accumarray(grupo, 1);
-
-                % Encontrar el movimiento predominante
                 maximo = max(cantidades);
                 ganadores = movimientos(cantidades == maximo);
-
                 if isscalar(ganadores)
-                    movimiento = EMGClasif.visible(ganadores);
-                    porcentaje = 100 * maximo / numel(activas);
-                    R.lineasMovimientos{p} = sprintf('%s: MOV. %s (%.1f%%)',char(nombres(p)),char(movimiento),porcentaje);
-
+                    R.lineasMovimientos{p} = sprintf('%s (%.1f%%)', ...
+                        char(upper(EMGClasif.visible(ganadores))), 100 * maximo / numel(activas));
                 else
-
-                    ganadores = EMGClasif.visible(ganadores);
-                    R.lineasMovimientos{p} = sprintf('%s: MOV. AMBIGUO (%s)',char(nombres(p)), char(strjoin(ganadores, ' / ')));
+                    R.lineasMovimientos{p} = sprintf('AMBIGUO (%s)', ...
+                        char(strjoin(upper(EMGClasif.visible(ganadores)), ' / ')));
                 end
             end
-
-
 
             res = { ['Clasificador: ' R.nombreClasificador]
                 sprintf('Participantes: %d | Ventanas: %d', nP, R.nVentanas)
                 sprintf('Evaluadas: %d', M.n)
                 ['Éxito global: ' textoExito(M.exactitud)] };
+            if usaVad
+                res{end+1} = sprintf('Ventanas con actividad (VAD): %d de %d', nnz(actAll), numel(actAll));
+            end
             if nPrueba > 0
                 res{end+1} = sprintf('Éxito (solo participantes de prueba): %.1f %% (%d)', 100 * accPrueba, nPrueba);
             end

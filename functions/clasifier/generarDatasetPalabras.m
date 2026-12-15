@@ -1,13 +1,20 @@
-function generarDatasetPalabras(raiz, fuente, detectarActividad)
+function generarDatasetPalabras(raiz, fuente, detectarActividad, balancear, incluirSilencio)
 % GENERARDATASETPALABRAS  Crea Dataset_Caracteristicas_EMG.mat (16 características por ventana)
 % a partir de las grabaciones del menú Dataset de la app.
 %
-%   generarDatasetPalabras(raiz, fuente, detectarActividad)
+%   generarDatasetPalabras(raiz, fuente, detectarActividad, balancear, incluirSilencio)
 %     raiz               carpeta del proyecto (se busca sola si se omite)
 %     fuente             'private' (def.) -> <raiz>/datasets/private/...
 %     detectarActividad  true (def.): en los archivos de una palabra, las ventanas sin actividad
 %                        se etiquetan "Silence" y las de transición se descartan (igual que en el
 %                        dataset de movimientos). false: todas las ventanas llevan la palabra del archivo.
+%
+%                        La actividad la decide vadEMG sobre el RMS de cada ventana (el mismo VAD de la app).
+%     incluirSilencio    false (def.): NO hay clase "Silence"; solo entran ventanas activas de cada palabra
+%                        y los archivos silence_* se omiten (el silencio lo resuelve el VAD en la app).
+%                        true: se conserva la clase "Silence" como antes.
+%     balancear          true (def.): en TRAIN ninguna clase supera 1.5 x la mediana de ventanas por clase
+%                        (submuestreo aleatorio reproducible; típicamente recorta "Silence"). Test no se toca.
 %
 %   Entrada : <raiz>/datasets/<fuente>/<training|testing>/<m|f>/<palabra>_Sxx_aaaaMMdd_HHmmss.mat
 %             (cada .mat tiene el struct array "senales" de 2 canales: A y B)
@@ -21,6 +28,8 @@ function generarDatasetPalabras(raiz, fuente, detectarActividad)
     if nargin < 1 || isempty(raiz), raiz = buscarRaiz(fileparts(mfilename('fullpath'))); end
     if nargin < 2 || isempty(fuente), fuente = 'private'; end
     if nargin < 3 || isempty(detectarActividad), detectarActividad = true; end
+    if nargin < 4 || isempty(balancear), balancear = true; end
+    if nargin < 5 || isempty(incluirSilencio), incluirSilencio = false; end
 
     addpath(genpath(fullfile(raiz, 'functions')));
     K = constantesEMG();
@@ -77,12 +86,18 @@ function generarDatasetPalabras(raiz, fuente, detectarActividad)
                     nv = size(F, 1);
                     if nv < 1, continue; end
 
+                    if palabra == SILENCIO && ~incluirSilencio, continue; end
                     etq = repmat(palabra, nv, 1);
-                    if detectarActividad && palabra ~= SILENCIO
-                        frac = round(fraccionActiva(xa, xb, K.fs, nv, L, H), 1);
-                        etq = repmat("Transicion", nv, 1);
-                        etq(frac <= 0.2) = SILENCIO;
-                        etq(frac >= 0.8) = palabra;
+                    if detectarActividad
+                        r2  = F(:, [1 9]);                                   % RMS de A y B por ventana
+                        act = vadEMG(r2, vadIniciar(r2));
+                        if palabra == SILENCIO
+                            etq(:) = SILENCIO;
+                        elseif incluirSilencio
+                            etq(~act) = SILENCIO;
+                        else
+                            etq(~act) = "Transicion";                        % se descartan
+                        end
                     end
                     ok = etq ~= "Transicion";
 
@@ -100,6 +115,24 @@ function generarDatasetPalabras(raiz, fuente, detectarActividad)
     end
 
     if isempty(X), error('No se encontró ninguna grabación válida en %s.', base); end
+
+    if balancear
+        rng(1);
+        tr   = find(~esPrueba);
+        cl   = unique(Y);
+        cnt  = arrayfun(@(c) nnz(Y(tr) == c), cl);
+        tope = ceil(1.5 * median(cnt));
+        quitar = false(size(Y));
+        for c = 1:numel(cl)
+            idc = tr(Y(tr) == cl(c));
+            if numel(idc) > tope
+                quitar(idc(randperm(numel(idc), numel(idc) - tope))) = true;
+            end
+        end
+        fprintf('Balanceo: tope %d ventanas/clase en train, se descartan %d.\n', tope, nnz(quitar));
+        X(quitar, :) = [];  Y(quitar) = [];  sujeto(quitar) = [];  archivo(quitar) = [];
+        genero(quitar) = [];  palabraArch(quitar) = [];  esPrueba(quitar) = [];
+    end
 
     Dataset_Caracteristicas_EMG = struct( ...
         'X', X, 'Y', Y, 'sujeto', sujeto, 'archivo', archivo, ...
@@ -138,38 +171,5 @@ function raiz = buscarRaiz(carpeta)
             error('No se encontró la raíz del proyecto subiendo desde %s. Pásala como primer argumento.', carpeta);
         end
         c = padre;
-    end
-end
-
-function frac = fraccionActiva(a, b, fs, nv, L, H)
-% Envolvente RMS en bins de 20 ms (media móvil de 3), detección con histéresis por canal (A o B).
-% Fracción de bins activos dentro de cada ventana.
-    bin = round(0.02 * fs);
-    nb  = floor(numel(a) / bin);
-    act = false(nb, 1);
-    for x = {a(:), b(:)}
-        e = sqrt(mean(reshape(x{1}(1:nb*bin), bin, nb).^2, 1))';
-        e = movmean(e, 3);
-        base = prctile(e, 25);  ref = prctile(e, 99);
-        act = act | histeresis(e, base + 0.14 * (ref - base), base + 0.03 * (ref - base));
-    end
-    bpv = round(L / bin);  bph = round(H / bin);
-    frac = zeros(nv, 1);
-    for i = 1:nv
-        r = (i-1) * bph + (1:bpv);
-        r = r(r <= nb);
-        frac(i) = mean(act(r));
-    end
-end
-
-function act = histeresis(e, on, off)
-    act = false(size(e));  s = false;
-    for i = 1:numel(e)
-        if ~s && e(i) >= on
-            s = true;
-        elseif s && e(i) < off
-            s = false;
-        end
-        act(i) = s;
     end
 end

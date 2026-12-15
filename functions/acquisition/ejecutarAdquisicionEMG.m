@@ -30,6 +30,13 @@ tiemposFin = zeros(nVentanas, 1);
 resto = zeros(0, 1);
 est = [];
 
+% Modelos sin clase Reposo/Silence (p. ej. palabras): la actividad la decide el VAD y se vota por palabra
+usaVad = isstruct(modelo) && isfield(modelo, 'modelo') && EMGClasif.usaVad(modelo.modelo);
+if usaVad
+    vst   = vadIniciar();
+    votos = zeros(1, numel(modelo.modelo.clases));
+end
+
 ui.limpiarMov();
 ui.progreso(0, cfg.duracion);
 visor = iniciarVisorEnVivo(ui.grid, cellstr(K.canales), winVis);
@@ -78,8 +85,11 @@ while n < N
         tiemposInicio(nSeg) = ti;
         tiemposFin(nSeg) = tf;
         % Clasificacion independiente
-        mov = string(clasificarSegmento( ...
-            modelo, seg, cfg.clasificador));
+        if usaVad
+            [mov, vst, votos] = EMGClasif.pasoEnVivo(modelo.modelo, cfg.clasificador, seg, vst, votos);
+        else
+            mov = string(clasificarSegmento(modelo, seg, cfg.clasificador));
+        end
         predicciones(nSeg) = EMGClasif.normalizar(mov);
         % Determinar etiqueta real segun la secuencia fija
         idxPrograma = find( ...
@@ -99,8 +109,7 @@ while n < N
             'Ventana %d: %s', nSeg, char(mov));
 
         % Mostrar solamente el movimiento detectado
-        txt = sprintf('MOV. %s', ...
-            upper(char(EMGClasif.visible(mov))));
+        txt = upper(char(EMGClasif.visible(mov)));
 
         ui.segmento(txt);
     end
