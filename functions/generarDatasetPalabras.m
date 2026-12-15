@@ -86,11 +86,13 @@ function generarDatasetPalabras(raiz, fuente, detectarActividad, balancear, incl
                     nv = size(F, 1);
                     if nv < 1, continue; end
 
+                    r2  = F(:, [1 9]);                                       % RMS crudo de A y B
+                    st0 = vadIniciar(r2);
+                    act = vadEMG(r2, st0);                                   % ventanas con habla
+                    F   = EMGClasif.normalizarAmplitud(F, st0.piso);         % amplitud relativa al ruido de fondo
                     if palabra == SILENCIO && ~incluirSilencio, continue; end
                     etq = repmat(palabra, nv, 1);
                     if detectarActividad
-                        r2  = F(:, [1 9]);                                   % RMS de A y B por ventana
-                        act = vadEMG(r2, vadIniciar(r2));
                         if palabra == SILENCIO
                             etq(:) = SILENCIO;
                         elseif incluirSilencio
@@ -137,7 +139,7 @@ function generarDatasetPalabras(raiz, fuente, detectarActividad, balancear, incl
     Dataset_Caracteristicas_EMG = struct( ...
         'X', X, 'Y', Y, 'sujeto', sujeto, 'archivo', archivo, ...
         'genero', genero, 'palabra', palabraArch, ...
-        'esTrain', ~esPrueba, 'esPrueba', esPrueba, ...
+        'esTrain', ~esPrueba, 'esPrueba', esPrueba, 'normAmp', true, ...
         'featureNames', ["RMS_A","MAV_A","WL_A","ZC_A","MNF_A","MDF_A","PF_A","BPR_A", ...
         "RMS_B","MAV_B","WL_B","ZC_B","MNF_B","MDF_B","PF_B","BPR_B"]); %#ok<NASGU>
 

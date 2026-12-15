@@ -86,22 +86,38 @@ classdef EMGClasif
             tf = ~any(ismember(string(modelo.clases(:)), ["Reposo", "Silence"]));
         end
 
-        function [mov, st, votos] = pasoEnVivo(modelo, cfg, seg, st, votos)
+        function F = normalizarAmplitud(F, piso)
+            % Amplitud RELATIVA al ruido de fondo de la grabación: log(RMS/piso), log(MAV/piso), log(WL/piso)
+            % por canal (columnas 1-3 y 9-11). Quita las diferencias de ganancia/electrodo entre sujetos y
+            % sesiones. "piso" (1 x 2) sale de vadIniciar. ZC y las 4 espectrales no se tocan.
+            idx = {1:3, 9:11};
+            for c = 1:2
+                F(:, idx{c}) = log(max(F(:, idx{c}), 1e-12) ./ piso(c));
+            end
+        end
+
+        function [mov, st, acc] = pasoEnVivo(modelo, cfg, seg, st, acc)
             % Un paso de tiempo real para modelos sin clase de silencio.
-            %   seg: 400 x 2 (ventana de 200 ms)   st: estado del VAD   votos: 1 x K conteo de la palabra en curso
-            %   Mientras hay actividad se acumulan votos; el resultado es la clase más votada desde el inicio
-            %   de la palabra y se mantiene al terminar hasta que empiece otra. Costo: 1 predicción por ventana activa.
-            f = EMGClasif.caracteristicasVentana(seg);              % 1 x 16
+            %   seg: 400 x 2 (ventana de 200 ms)   st: estado del VAD
+            %   acc: 2 x K  (fila 1 = suma de puntajes por clase, fila 2 = votos duros) de la palabra en curso.
+            %   Voto BLANDO: se suman los puntajes de todas las ventanas activas y gana el menor total
+            %   (en Bayes equivale a sumar log-verosimilitudes). Costo: 1 predicción por ventana activa.
+            f = EMGClasif.caracteristicasVentana(seg);              % 1 x 16 (crudas)
             antes = st.activo;
             [act, st] = vadEMG(f([1 9]), st);
             if ~st.listo, mov = "Calibrando"; return; end
             if act
-                if ~antes, votos(:) = 0; end                        % nueva palabra
-                idx = EMGClasif.predecir(modelo, f, cfg);
-                votos(idx) = votos(idx) + 1;
+                if ~antes, acc(:) = 0; end                          % nueva palabra
+                if isfield(modelo, 'normAmp') && modelo.normAmp
+                    f = EMGClasif.normalizarAmplitud(f, st.piso);
+                end
+                [idx, p] = EMGClasif.predecir(modelo, f, cfg);
+                p = min(p, 1e6);  p(isnan(p)) = 1e6;
+                acc(1, :)   = acc(1, :) + p;
+                acc(2, idx) = acc(2, idx) + 1;
             end
-            if sum(votos) > 0
-                [~, ib] = max(votos);
+            if sum(acc(2, :)) > 0
+                [~, ib] = min(acc(1, :));
                 clases = string(modelo.clases(:));
                 mov = clases(ib);
             else
@@ -178,6 +194,7 @@ classdef EMGClasif
             M = struct('tipo', tipo, 'mu', mu, 'sigma', sg, 'clases', clases, ...
                 'Fs', 2000, 'FsCaracteristicas', 1000, 'nCaracteristicas', nF, 'ventanaMuestras', 400, 'saltoMuestras', 200, ...
                 'fechaEntrenamiento', char(datetime('now')));
+            M.normAmp = isfield(D, 'normAmp') && logical(D.normAmp);   % features con amplitud relativa
             try M.participantesPrueba = unique(string(D.sujeto(logical(D.esPrueba(:))))); catch, end
 
             switch tipo
@@ -259,13 +276,16 @@ classdef EMGClasif
                 if numel(a.x) ~= numel(b.x), error('Participante %d: canales de distinta longitud.', p); end
                 F{p}  = EMGClasif.extraerLote(a.x, b.x, L, H);
                 nv(p) = size(F{p}, 1);
-                if usaVad                                 % ventanas con habla (mismo VAD que en vivo)
-                    r2 = F{p}(:, [1 9]);
-                    actC{p} = vadEMG(r2, vadIniciar(r2));
+                normAmp = isfield(modelo, 'normAmp') && modelo.normAmp;
+                if usaVad || normAmp
+                    r2  = F{p}(:, [1 9]);                 % RMS crudo de A y B por ventana
+                    st0 = vadIniciar(r2);
+                    actC{p} = vadEMG(r2, st0);            % ventanas con habla (mismo VAD que en vivo)
+                    if normAmp, F{p} = EMGClasif.normalizarAmplitud(F{p}, st0.piso); end
                 else
                     actC{p} = true(nv(p), 1);
                 end
-                [nombres(p), ids(p), real{p}, fuentes(p)] = etiquetasDelPar(a, p, nv(p), tablaReal);
+                [nombres(p), ids(p), real{p}, fuentes(p)] = etiquetasDelPar(a, p, nv(p), tablaReal, clases);
             end
             Fall = vertcat(F{:});
             if isempty(Fall), error('Las señales son más cortas que una ventana (%d muestras).', L); end
@@ -398,17 +418,18 @@ classdef EMGClasif
                 compose("%s: %.0f%% (%d)", nombres, ac, nEv));
 
 
-            % Una línea por grabación: la actividad más votada IGNORANDO reposo/silencio
-            % (así un archivo con mucho silencio no se reporta como "silencio").
+            % Una línea por grabación: voto BLANDO (suma de puntajes) entre las ventanas con actividad,
+            % considerando solo clases que no sean reposo/silencio. El % es la parte de esas ventanas
+            % cuya predicción individual coincide con la ganadora.
             R.lineasMovimientos = cell(nP, 1);
             inactivas = ["Reposo", "Silence"];
+            cand = ~ismember(clases, inactivas);
+            Pn = min(puntaje, 1e6);  Pn(isnan(Pn)) = 1e6;
             for p = 1:nP
                 r = ini(p):fin(p);
-                predP = pred(r);
-
-                activas = predP(~ismember(predP, inactivas));
-                if isempty(activas)
-                    inact = predP(ismember(predP, inactivas));
+                sel = ~ismember(pred(r), inactivas);              % ventanas con actividad
+                if ~any(sel) || ~any(cand)
+                    inact = pred(r);
                     if isempty(inact)
                         R.lineasMovimientos{p} = 'SIN VENTANAS';
                     else
@@ -418,14 +439,13 @@ classdef EMGClasif
                     end
                     continue;
                 end
-
-                [movimientos, ~, grupo] = unique(activas);
-                cantidades = accumarray(grupo, 1);
-                maximo = max(cantidades);
-                ganadores = movimientos(cantidades == maximo);
+                idc = find(cand);
+                sc  = sum(Pn(r(sel), idc), 1);
+                ganadores = clases(idc(sc == min(sc)));
                 if isscalar(ganadores)
+                    pct = 100 * mean(pred(r(sel)) == ganadores);
                     R.lineasMovimientos{p} = sprintf('%s (%.1f%%)', ...
-                        char(upper(EMGClasif.visible(ganadores))), 100 * maximo / numel(activas));
+                        char(upper(EMGClasif.visible(ganadores))), pct);
                 else
                     R.lineasMovimientos{p} = sprintf('AMBIGUO (%s)', ...
                         char(strjoin(upper(EMGClasif.visible(ganadores)), ' / ')));
@@ -563,18 +583,20 @@ if n > 0, acc = sum(d) / n; else, acc = NaN; end
 M = struct('C', C, 'n', n, 'exactitud', acc, 'precision', pre, 'recall', rec, 'f1', f1, 'soporte', sop);
 end
 
-function [nombre, id, real, fuente] = etiquetasDelPar(s, p, nv, tabla)
+function [nombre, id, real, fuente] = etiquetasDelPar(s, p, nv, tabla, clases)
+% Etiqueta real por ventana. Orden: 1) programada (secuencia fija) si sus nombres pertenecen al modelo,
+% 2) CSV, 3) global: meta.movimiento o meta.palabra (grabaciones del menú Dataset),
+% 4) último recurso: el nombre de la señal/archivo contiene EXACTAMENTE una clase del modelo.
 m = s.meta;  tieneMeta = isstruct(m);
 nombre = "Participante " + p;
 if tieneMeta && isfield(m, 'nombre') && ~isempty(m.nombre), nombre = string(m.nombre); end
 id = nombre;  real = strings(nv, 1);  fuente = "sin etiqueta";
 
-if tieneMeta && isfield(m, 'etiquetasReales') && ...
-        numel(m.etiquetasReales) == nv
-
-    real = EMGClasif.normalizar(m.etiquetasReales(:));
-    fuente = "programada";
-    return;
+if tieneMeta && isfield(m, 'etiquetasReales') && numel(m.etiquetasReales) == nv
+    er = EMGClasif.normalizar(m.etiquetasReales(:));
+    if any(ismember(er, clases))
+        real = er;  fuente = "programada";  return;
+    end
 end
 
 if tieneMeta && all(isfield(m, {'archivo', 'par'})) && isa(tabla, 'containers.Map')
@@ -585,9 +607,21 @@ if tieneMeta && all(isfield(m, {'archivo', 'par'})) && isa(tabla, 'containers.Ma
         real = tabla(clave);  fuente = "CSV";  return;
     end
 end
-if tieneMeta && isfield(m, 'movimiento') && ~isempty(m.movimiento) ...
-        && ~strcmpi(strtrim(string(m.movimiento)), "sin etiqueta")
-    real(:) = EMGClasif.normalizar(m.movimiento);  fuente = "global";
+
+lab = "";
+if tieneMeta && isfield(m, 'movimiento') && ~isempty(m.movimiento), lab = string(m.movimiento); end
+if (lab == "" || strcmpi(strtrim(lab), "sin etiqueta")) && tieneMeta && isfield(m, 'palabra') && ~isempty(m.palabra)
+    lab = string(m.palabra);
+end
+if lab ~= "" && ~strcmpi(strtrim(lab), "sin etiqueta")
+    real(:) = EMGClasif.normalizar(lab);  fuente = "global";  return;
+end
+
+txt = lower(string(s.nombre));
+if tieneMeta && isfield(m, 'archivo'), txt = txt + " " + lower(string(m.archivo)); end
+hit = clases(contains(txt, lower(clases)));
+if isscalar(hit)
+    real(:) = hit;  fuente = "global";
 end
 end
 

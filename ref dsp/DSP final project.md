@@ -71,5 +71,9 @@ reemplazada la linea x por y en record_btton
 * emgclasif
 * ejecutaradquisicionEMG
 * generardatasetpalabras
+---
+*  emgclasif
+* ejecutaradquisicionEMG
+* generardatasetpalabras
 
 

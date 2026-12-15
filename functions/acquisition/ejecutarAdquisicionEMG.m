@@ -34,7 +34,7 @@ est = [];
 usaVad = isstruct(modelo) && isfield(modelo, 'modelo') && EMGClasif.usaVad(modelo.modelo);
 if usaVad
     vst   = vadIniciar();
-    votos = zeros(1, numel(modelo.modelo.clases));
+    votos = zeros(2, numel(modelo.modelo.clases));   % fila 1: suma de puntajes, fila 2: votos
 end
 
 ui.limpiarMov();
